@@ -90,6 +90,15 @@ QQ 扫码接入使用腾讯 QQBot v2 官方流程。默认腾讯授权页会把�
 - 切换成功后只清除当前机器人的旧 Harness 会话映射，不影响其他机器人。
 - 新工作区对后续消息生效；已经开始生成的回复会继续完成。
 
+## 提问卡片（飞书）
+
+当会话中的 agent 调用 `ask_user_question`（需要用户确认或选择）时，飞书机器人会把问题与选项发送为一张可点击的互动卡片：
+
+- 会话来自飞书时，卡片直接发到对应的聊天；会话在电脑网页等其他入口发起时，卡片兜底发送到机器人所有者的单聊（多机器人各自发送）。
+- 点击选项按钮即完成作答，与 DeepSeek Harness 网页里的提问卡片同权，先答先得；晚到的点击会收到“该提问已处理”的提示。
+- 多选题支持逐个点选后点击「完成多选」；没有预置选项的开放题仍需在网页中文字作答。
+- 需要在飞书开放平台为应用开启「卡片回调」（事件与回调配置），回调经长连接接收，无需公网地址。
+
 ## 设计
 
 - Harness 中只注册一个「IM机器人」设置页；
@@ -203,6 +212,15 @@ Examples: `/workspace /Users/alice/projects/my-app`, `/sessionlist 2`, `/session
 - Any user who can run `/session` can continue the selected session and use later messages to write to it or invoke its available tools. Expose the bot and session list only to trusted users.
 - A successful switch clears only the current bot's old Harness session mappings and does not affect other bots.
 - The new workspace applies to subsequent messages; a reply that has already started generating is allowed to finish.
+
+## Question cards (Feishu)
+
+When an agent in a session calls `ask_user_question` (asking the user to confirm or choose), the Feishu bot delivers the question and its options as a tappable interactive card:
+
+- Sessions that started in Feishu get the card in their own chat; sessions started elsewhere (for example the desktop web UI) fall back to the bot owner's direct chat, one card per configured bot.
+- Tapping an option button answers the question with the same standing as the DeepSeek Harness web card — first answer wins; a late tap is told the question already closed.
+- Multi-select questions support tapping options one by one and then tapping "完成多选"; open questions without preset options still need a textual answer in the web UI.
+- The Feishu Open Platform app needs the card callback (事件与回调 configuration) enabled; callbacks arrive over the long connection, no public endpoint required.
 
 ## Design
 

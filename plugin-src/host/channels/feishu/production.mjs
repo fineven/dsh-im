@@ -12,6 +12,7 @@ import {
 } from '../../../../src/channels/feishu/plugin-config-store.mjs';
 import { MultiBotDshFeishuController } from '../../../../src/channels/feishu/multi-bot-controller.mjs';
 import { StateStore } from '../../../../src/channels/feishu/state-store.mjs';
+import { FeishuQuestionRelay } from '../../../../src/channels/feishu/question-relay.mjs';
 import {
   BotWorkspaceStore,
   createBotWorkspaceScope,
@@ -60,6 +61,7 @@ export async function createProductionController(ctx, config = {}, internals = {
   const Runtime = internals.FeishuRuntime ?? FeishuRuntime;
   const verifyApp = internals.verifyFeishuApp ?? verifyFeishuApp;
   const createSupervisor = internals.createConnectionSupervisor ?? createConnectionSupervisor;
+  const QuestionRelay = internals.QuestionRelay ?? FeishuQuestionRelay;
   const logger = typeof ctx.logger === 'function'
     ? ctx.logger('dsh-feishu')
     : (ctx.logger ?? console);
@@ -114,62 +116,78 @@ export async function createProductionController(ctx, config = {}, internals = {
     autostart: false,
     dshBin: config.dshBin ?? 'dsh',
   });
-
-  const coreController = new Controller({
-    registerApp: (options) => lark.registerApp(options),
-    verifyApp,
-    credentials: ctx.credentials,
-    configStore: observedConfigStore,
-    createRuntime: async ({ botId, config: botConfig, appSecret }) => {
-      const state = await stateFor(botConfig);
-      const id = botId ?? botConfig.id ?? botConfig.appId;
-      await workspaces.ensure(id);
-      const workspaceScope = createBotWorkspaceScope(harness, { botId: id, workspaces, state });
-      return new Runtime({
-        lark,
-        appId: botConfig.appId,
-        appSecret,
-        domain: botConfig.domain,
-        ownerOpenIds: botConfig.ownerOpenIds ?? [botConfig.ownerOpenId],
-        harness: workspaceScope.harness,
-        state: workspaceScope.state,
-        replyTimeoutMs: config.replyTimeoutMs ?? 600_000,
-        logger: {
-          error: (...args) => logger.error?.(`[${botId ?? botConfig.id}]`, ...args),
-          warn: (...args) => logger.warn?.(`[${botId ?? botConfig.id}]`, ...args),
-          info: (...args) => logger.info?.(`[${botId ?? botConfig.id}]`, ...args),
-          debug: (...args) => logger.debug?.(`[${botId ?? botConfig.id}]`, ...args),
-        },
-      });
-    },
-    deleteState: async ({ botId, config: botConfig }) => {
-      stateStores.delete(botId);
-      try {
-        await unlink(statePathFor(botConfig));
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error;
-      }
-    },
-  });
-  const controller = createWorkspaceAwareController(coreController, {
-    workspaces,
-    stateFor: stateForBotId,
-  });
-
-  const supervisor = createSupervisor({
-    controller,
-    harness,
+  // Ask-user question cards ride every runtime; one relay serves all bots.
+  const questionRelay = new QuestionRelay({
+    baseUrl: harnessOrigin(ctx.webServer, config.harnessBaseUrl),
     logger,
-    retryDelaysMs: config.retryDelaysMs,
-    healthyIntervalMs: config.healthyIntervalMs,
-  }).start();
-  return {
-    controller,
-    ready: supervisor.ready,
-    async close() {
-      await supervisor.close();
-      await controller.close();
-      harness.stopManagedProcess();
-    },
-  };
+    ...(config.questionRelay ?? {}),
+  });
+  questionRelay.start();
+
+  try {
+    const coreController = new Controller({
+      registerApp: (options) => lark.registerApp(options),
+      verifyApp,
+      credentials: ctx.credentials,
+      configStore: observedConfigStore,
+      createRuntime: async ({ botId, config: botConfig, appSecret }) => {
+        const state = await stateFor(botConfig);
+        const id = botId ?? botConfig.id ?? botConfig.appId;
+        await workspaces.ensure(id);
+        const workspaceScope = createBotWorkspaceScope(harness, { botId: id, workspaces, state });
+        return new Runtime({
+          lark,
+          appId: botConfig.appId,
+          appSecret,
+          domain: botConfig.domain,
+          ownerOpenIds: botConfig.ownerOpenIds ?? [botConfig.ownerOpenId],
+          harness: workspaceScope.harness,
+          state: workspaceScope.state,
+          replyTimeoutMs: config.replyTimeoutMs ?? 600_000,
+          questionRelay,
+          logger: {
+            error: (...args) => logger.error?.(`[${botId ?? botConfig.id}]`, ...args),
+            warn: (...args) => logger.warn?.(`[${botId ?? botConfig.id}]`, ...args),
+            info: (...args) => logger.info?.(`[${botId ?? botConfig.id}]`, ...args),
+            debug: (...args) => logger.debug?.(`[${botId ?? botConfig.id}]`, ...args),
+          },
+        });
+      },
+      deleteState: async ({ botId, config: botConfig }) => {
+        stateStores.delete(botId);
+        try {
+          await unlink(statePathFor(botConfig));
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error;
+        }
+      },
+    });
+    const controller = createWorkspaceAwareController(coreController, {
+      workspaces,
+      stateFor: stateForBotId,
+    });
+
+    const supervisor = createSupervisor({
+      controller,
+      harness,
+      logger,
+      retryDelaysMs: config.retryDelaysMs,
+      healthyIntervalMs: config.healthyIntervalMs,
+    }).start();
+    return {
+      controller,
+      ready: supervisor.ready,
+      questionRelay,
+      async close() {
+        await supervisor.close();
+        await controller.close();
+        await questionRelay.close();
+        harness.stopManagedProcess();
+      },
+    };
+  } catch (error) {
+    // The relay loop is already running; an assembly failure must not leak it.
+    await questionRelay.close();
+    throw error;
+  }
 }

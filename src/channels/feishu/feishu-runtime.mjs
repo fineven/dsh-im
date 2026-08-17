@@ -44,6 +44,7 @@ export class FeishuRuntime {
   #replyTimeoutMs;
   #connectTimeoutMs;
   #logger;
+  #questionRelay;
   #client = null;
   #bridge = null;
   #wsClient = null;
@@ -62,6 +63,7 @@ export class FeishuRuntime {
     replyTimeoutMs = 600000,
     connectTimeoutMs = 15000,
     logger = console,
+    questionRelay = null,
   }) {
     if (!lark) throw new Error('FeishuRuntime requires the Feishu SDK');
     if (!appId || !appSecret) throw new Error('FeishuRuntime requires app credentials');
@@ -81,6 +83,7 @@ export class FeishuRuntime {
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
     this.#logger = logger;
+    this.#questionRelay = questionRelay;
     this.#status = createBridgeStatus({ allowedSenderCount: normalizedOwners.length });
   }
 
@@ -116,6 +119,12 @@ export class FeishuRuntime {
         domain: sdkDomain,
       };
       this.#client = new this.#lark.Client(larkConfig);
+      this.#questionRelay?.attachBot({
+        appId: this.#appId,
+        client: this.#client,
+        ownerOpenIds: this.#ownerOpenIds,
+        state: this.#state,
+      });
       const channel = new VerifiedFeishuChannel({
         client: this.#client,
         initialText: '已连接 DeepSeek Harness，正在思考…',
@@ -133,6 +142,13 @@ export class FeishuRuntime {
       const dispatcher = new this.#lark.EventDispatcher({}).register({
         'im.message.receive_v1': (event) => {
           this.#bridge.accept(event);
+          return {};
+        },
+        'card.action.trigger': (event) => {
+          const handled = this.#questionRelay?.handleCardAction(event);
+          if (handled?.catch) handled.catch((error) => {
+            this.#logger.error?.('[dsh-feishu] question card action failed:', error?.message ?? error);
+          });
           return {};
         },
         'im.message.reaction.created_v1': () => ({}),
@@ -214,6 +230,7 @@ export class FeishuRuntime {
       await this.#bridge.waitForIdle();
       this.#bridge = null;
     }
+    this.#questionRelay?.detachBot(this.#appId);
     this.#client = null;
     this.#status.feishuLongConnectionState = preserveError ? 'failed' : 'idle';
     this.#status.lastError = error;
